@@ -3,10 +3,12 @@ app.py - FastAPI app with ONE endpoint:
 
     GET /leaderboard?url=https://github.com/flexprice/flexprice&days=30
 
-Run:
+Run (from the repo root OR from inside Backend/ - both work):
     pip install -r requirements.txt
     export GITHUB_TOKEN=your_token
-    uvicorn app:app --reload          # or: python app.py
+    uvicorn Backend.app:app --reload      # from the repo root
+    uvicorn app:app --reload              # from inside Backend/
+    python Backend/app.py                 # or just run the file
 Then open http://127.0.0.1:8000/docs to try it.
 """
 import asyncio
@@ -17,8 +19,12 @@ import httpx
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 
-import Backend.helpers as h
-from Backend.fetcher import GitHubError, InvalidRepoURL, MissingTokenError, fetch_merged_prs
+try:                                    # started from the repo root: uvicorn Backend.app:app
+    from Backend import helpers as h
+    from Backend.fetcher import GitHubError, InvalidRepoURL, MissingTokenError, fetch_merged_prs
+except ImportError:                     # started from inside Backend/: uvicorn app:app
+    import helpers as h
+    from fetcher import GitHubError, InvalidRepoURL, MissingTokenError, fetch_merged_prs
 
 DEFAULT_DAYS = 30
 MAX_DAYS = 90     # upper limit so one request can't burn the whole GitHub rate limit
@@ -34,8 +40,11 @@ async def lifespan(app):
 
 app = FastAPI(title="PR Leaderboard", lifespan=lifespan)
 
-# lets your React dev server call this API from the browser; set CORS_ORIGINS to change
-_origins = os.environ.get("CORS_ORIGINS", "http://localhost:5173,http://localhost:3000").split(",")
+# lets your React dev server call this API from the browser; set CORS_ORIGINS to change.
+# 3001 is the port in Frontend/vite.config.js; 5173 / 3000 are the Vite / CRA defaults.
+_DEFAULT_ORIGINS = ",".join(f"http://{host}:{port}"
+                            for host in ("localhost", "127.0.0.1") for port in (3001, 5173, 3000))
+_origins = [o.strip() for o in os.environ.get("CORS_ORIGINS", _DEFAULT_ORIGINS).split(",") if o.strip()]
 app.add_middleware(CORSMiddleware, allow_origins=_origins, allow_methods=["GET"], allow_headers=["*"])
 
 
@@ -74,6 +83,11 @@ async def run(repo_url, days, client):
     return await h.combine_results(repo_url, days, prs, results)
 
 
+@app.get("/health")
+async def health():
+    return {"ok": True, "token_configured": bool(os.environ.get("GITHUB_TOKEN"))}
+
+
 @app.get("/leaderboard")
 async def leaderboard(
     request: Request,
@@ -92,4 +106,4 @@ async def leaderboard(
 
 if __name__ == "__main__":
     import uvicorn
-    uvicorn.run("app:app", host="127.0.0.1", port=8000, reload=True)
+    uvicorn.run(app, host="127.0.0.1", port=8000)

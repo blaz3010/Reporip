@@ -80,9 +80,9 @@ def parse_repo_url(repo_url):
 
 
 def date_windows(days, today=None):
-    """Split [today - days, today] into consecutive windows of at most WINDOW_DAYS days."""
+    """Split the last `days` days (today included) into windows of at most WINDOW_DAYS days."""
     end = today or datetime.now(timezone.utc).date()
-    current = end - timedelta(days=days)
+    current = end - timedelta(days=days - 1)
     windows = []
     while current <= end:
         window_end = min(current + timedelta(days=WINDOW_DAYS - 1), end)
@@ -118,10 +118,11 @@ async def _post(client, headers, variables):
 async def _fetch_window(client, headers, repo, start, end):
     """All merged PRs for one date window, following pagination cursors."""
     search_text = f"repo:{repo} is:pr is:merged merged:{start}..{end}"
-    prs, cursor = [], None
+    prs, cursor, warned = [], None, False
     while True:
         search = await _post(client, headers, {"q": search_text, "cursor": cursor})
-        if search["issueCount"] > 1000:
+        if search["issueCount"] > 1000 and not warned:
+            warned = True
             warnings.warn(f"{start}..{end} matched more than 1000 PRs; GitHub search returns only 1000.")
         prs += [n for n in search["nodes"] if n and "number" in n]     # skip empty nodes
         if not search["pageInfo"]["hasNextPage"]:
