@@ -1,0 +1,95 @@
+"""
+app.py - FastAPI app with ONE endpoint:
+
+    GET /leaderboard?url=https://github.com/flexprice/flexprice&days=30
+
+Run:
+    pip install -r requirements.txt
+    export GITHUB_TOKEN=your_token
+    uvicorn app:app --reload          # or: python app.py
+Then open http://127.0.0.1:8000/docs to try it.
+"""
+import asyncio
+import os
+from contextlib import asynccontextmanager
+
+import httpx
+from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi.middleware.cors import CORSMiddleware
+
+import Backend.helpers as h
+from Backend.fetcher import GitHubError, InvalidRepoURL, MissingTokenError, fetch_merged_prs
+
+DEFAULT_DAYS = 30
+MAX_DAYS = 90     # upper limit so one request can't burn the whole GitHub rate limit
+MIN_PRS = 1       # minimum PRs to qualify for rate-based awards; use 3 or more on real data
+
+
+@asynccontextmanager
+async def lifespan(app):
+    async with httpx.AsyncClient(timeout=60) as client:   # one shared client for all requests
+        app.state.client = client
+        yield
+
+
+app = FastAPI(title="PR Leaderboard", lifespan=lifespan)
+
+# lets your React dev server call this API from the browser; set CORS_ORIGINS to change
+_origins = os.environ.get("CORS_ORIGINS", "http://localhost:5173,http://localhost:3000").split(",")
+app.add_middleware(CORSMiddleware, allow_origins=_origins, allow_methods=["GET"], allow_headers=["*"])
+
+
+async def run(repo_url, days, client):
+    """Fetch -> clean -> every helper (concurrently) -> combine_results -> return the result."""
+    raw_prs = await fetch_merged_prs(repo_url, days, client)     # GitHub calls
+    prs = await h.normalize_prs(raw_prs)                         # clean once, share with all helpers
+
+    tasks = {                                                    # each helper returns its own result
+        "points":              h.points_leaderboard(prs),
+        "ship_it":             h.ship_it(prs),
+        "review_ranger":       h.review_ranger(prs),
+        "thoughtful_reviewer": h.thoughtful_reviewer(prs),
+        "speed_demon":         h.speed_demon(prs, min_reviews=MIN_PRS),
+        "commit_machine":      h.commit_machine(prs),
+        "small_pr_champion":   h.small_pr_champion(prs, min_prs=MIN_PRS),
+        "fast_lane":           h.fast_lane(prs, min_prs=MIN_PRS),
+        "clean_code":          h.clean_code_award(prs, min_prs=MIN_PRS),
+        "auto_approve":        h.auto_approve_report(prs),
+        "team":                h.team_stats(prs),
+        # the fun ones
+        "dynamic_duo":         h.dynamic_duo(prs),
+        "biggest_fans":        h.biggest_fans(prs),
+        "night_owl":           h.night_owl(prs),
+        "early_bird":          h.early_bird(prs),
+        "friday_daredevil":    h.friday_daredevil(prs),
+        "tiny_but_mighty":     h.tiny_but_mighty(prs),
+        "ghostbuster":         h.ghostbuster(prs),
+        "bot_whisperer":       h.bot_whisperer(prs),
+        "streak_keeper":       h.streak_keeper(prs),
+        "record_book":         h.record_book(prs),
+        "fun_facts":           h.fun_facts(prs),
+    }
+    done = await asyncio.gather(*tasks.values())
+    results = dict(zip(tasks.keys(), done))
+    return await h.combine_results(repo_url, days, prs, results)
+
+
+@app.get("/leaderboard")
+async def leaderboard(
+    request: Request,
+    url: str = Query(..., description="GitHub repo URL, e.g. https://github.com/flexprice/flexprice"),
+    days: int = Query(DEFAULT_DAYS, ge=1, le=MAX_DAYS, description="How many days back to look"),
+):
+    try:
+        return await run(url, days, request.app.state.client)
+    except InvalidRepoURL as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except MissingTokenError as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+    except GitHubError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc))
+
+
+if __name__ == "__main__":
+    import uvicorn
+    uvicorn.run("app:app", host="127.0.0.1", port=8000, reload=True)
