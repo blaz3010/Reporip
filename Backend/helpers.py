@@ -1,25 +1,20 @@
-"""
-helpers.py - one function per stat / award, plus combine_results() at the end.
-
-Flow:  raw GitHub PRs -> normalize_prs() -> every helper gets the same clean list
-       -> each helper returns its own result -> combine_results() merges them.
-All public helpers are async. They are quick pure calculations, so they gain no speed
-from being async; it keeps one calling style and lets app.py run them with asyncio.gather.
-"""
+import re
 from collections import Counter, defaultdict
 from datetime import timedelta, timezone, datetime
 from fnmatch import fnmatch
 from statistics import median
 
-# ======================= CONFIG (tune these) =======================
+try:                                   # works from the repo root and from inside Backend/
+    from Backend import scoring
+except ImportError:                    # pragma: no cover
+    import scoring
+
+
+
 GENERATED_PATTERNS = ["*.lock", "go.sum", "package-lock.json", "yarn.lock", "pnpm-lock.yaml",
                       "*.pb.go", "dist/*", "*/generated/*", "*.min.js"]
 EXTRA_BOT_LOGINS = {"devin-ai-integration", "coderabbitai", "copilot-pull-request-reviewer", "dependabot"}
 LOCAL_TZ = timezone(timedelta(hours=5, minutes=30))      # IST, used for per-day / per-week grouping
-POINTS = {"merged_pr": 5, "review_given": 3, "small_pr_bonus": 2, "fast_review_bonus": 1}
-SMALL_PR_LINES = 200
-FAST_REVIEW_HOURS = 4
-# fun helpers
 LOCAL_TZ_NAME = "IST"
 NIGHT_START, NIGHT_END, MORNING_END = 22, 5, 9   # Night Owl: 22:00-05:00, Early Bird: 05:00-09:00 (local time)
 FRIDAY_AFTER = 16                                # Friday Daredevil: merged on Friday at or after 16:00 local
@@ -45,7 +40,6 @@ def is_bot(author):
 
 
 def normalize_pr(raw):
-    """Turn one nested GitHub PR into one flat dict with everything the helpers need."""
     author = raw.get("author") or {}
     login = author.get("login")
     created, merged = parse_ts(raw["createdAt"]), parse_ts(raw["mergedAt"])
@@ -53,8 +47,9 @@ def normalize_pr(raw):
     files = raw["files"]["nodes"]
     raw_lines = sum(f["additions"] + f["deletions"] for f in files)
     real_lines = sum(f["additions"] + f["deletions"] for f in files if not is_generated(f["path"]))
-
     first_review, bot_approvers = {}, set()
+    first_approval, ever_changes_requested = {}, False
+    latest_state = {}                                    # reviewer -> (time, state) for decisive states
     for review in raw["reviews"]["nodes"]:
         reviewer = review.get("author")
         if not reviewer or review["state"] == "PENDING" or not review.get("submittedAt"):
@@ -69,7 +64,16 @@ def normalize_pr(raw):
         name = reviewer["login"]
         if name not in first_review or at < first_review[name]:
             first_review[name] = at
+        if review["state"] == "APPROVED" and (name not in first_approval or at < first_approval[name]):
+            first_approval[name] = at
+        if review["state"] == "CHANGES_REQUESTED":
+            ever_changes_requested = True
+        # a plain COMMENTED review does not clear an earlier CHANGES_REQUESTED
+        if review["state"] in ("APPROVED", "CHANGES_REQUESTED", "DISMISSED"):
+            if name not in latest_state or at >= latest_state[name][0]:
+                latest_state[name] = (at, review["state"])
     review_hours = {n: (t - created).total_seconds() / 3600 for n, t in first_review.items()}
+    objectors = sorted(n for n, (_, s) in latest_state.items() if s == "CHANGES_REQUESTED")
 
     comments_by = Counter()                              # human inline comments, author's own replies excluded
     for thread in raw["reviewThreads"]["nodes"]:
@@ -78,10 +82,29 @@ def normalize_pr(raw):
             if c and not is_bot(c) and c["login"] != login:
                 comments_by[c["login"]] += 1
 
+    body = (raw.get("body") or "").strip()
+    commit_nodes = ((raw.get("commits") or {}).get("nodes")) or []
+    junk_commits = sum(1 for n in commit_nodes
+                       if scoring.is_junk_commit(((n or {}).get("commit") or {}).get("messageHeadline")))
+    last_nodes = ((raw.get("lastCommit") or {}).get("nodes")) or []
+    ci_state = (((last_nodes[0] or {}).get("commit") or {}).get("statusCheckRollup") or {}).get("state") if last_nodes else None
+    closes_issue = bool((raw.get("closingIssuesReferences") or {}).get("totalCount")) or bool(
+        re.search(r"\b(close[sd]?|fix(e[sd])?|resolve[sd]?)\s+#\d+", body, re.I))
+    paths = [f["path"] for f in files if not is_generated(f["path"])]
+
     return {
         "number": raw["number"],
         "title": raw["title"],
         "author": login,
+        "body_chars": len(body),
+        "closes_issue": closes_issue,
+        "ci_state": ci_state,                            # SUCCESS / FAILURE / ERROR / PENDING / None
+        "source_files": sum(1 for x in paths if scoring.is_source_path(x)),
+        "test_files": sum(1 for x in paths if scoring.is_test_path(x)),
+        "junk_commits": junk_commits,
+        "had_changes_requested": ever_changes_requested,
+        "approval_hours": {n: (t - created).total_seconds() / 3600 for n, t in first_approval.items()},
+        "merged_over_objection": objectors,              # reviewers still requesting changes at merge
         "author_is_human": bool(author) and not is_bot(author),
         "created": created,
         "merged": merged,
@@ -133,19 +156,23 @@ def _group_by_author(prs):
 
 
 # ======================= STEP 2: one helper per stat / award =======================
+def pr_penalties(p):
+    """{rule_id: points_lost} for one merged PR. Empty dict means a clean PR."""
+    return scoring.penalties_for(p)
+
+
 async def points_leaderboard(prs):
-    """Overall game score: merged PRs, reviews given, small-PR and fast-review bonuses."""
-    points = Counter()
-    for p in _human_authored(prs):
-        points[p["author"]] += POINTS["merged_pr"]
-        if p["real_lines"] <= SMALL_PR_LINES:
-            points[p["author"]] += POINTS["small_pr_bonus"]
-    for p in prs:
-        for reviewer, hours in p["review_hours"].items():
-            points[reviewer] += POINTS["review_given"]
-            if hours <= FAST_REVIEW_HOURS:
-                points[reviewer] += POINTS["fast_review_bonus"]
-    return _board("Overall points", "🏆", "pts", points)
+    """Overall game score. Every point comes from a named rule in scoring.py:
+    good practices add points, bad practices take them away."""
+    people = scoring.score_prs(prs)
+    board = _board("Overall points", "🏆", "pts", {u: v["score"] for u, v in people.items()})
+    board["penalties"] = {u: {r: -h["points"] for r, h in v["rules"].items() if h["points"] < 0}
+                          for u, v in people.items()}
+    board["penalties"] = {u: p for u, p in board["penalties"].items() if p}      # same shape as before
+    board["rewards"] = {u: {r: h["points"] for r, h in v["rules"].items() if h["points"] > 0}
+                        for u, v in people.items()}
+    board["breakdown"] = people                                   # earned, lost, per-rule counts and PR numbers
+    return board
 
 
 async def ship_it(prs):
@@ -451,6 +478,7 @@ async def combine_results(repo_url, days, prs, results):
         },
         "podium": boards.get("points", {}).get("ranking", [])[:3],
         "awards": awards,
+        "scoring_rules": scoring.catalog(),
         "leaderboards": boards,
         **others,
     }

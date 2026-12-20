@@ -1,0 +1,26 @@
+[
+  {
+    "id": "immich",
+    "slug": "immich-app/immich",
+    "category": "Photo management",
+    "theme": "violet",
+    "date": "2026-12-20T07:05:45+00:00",
+    "count": 12
+  },
+  {
+    "id": "next.js",
+    "slug": "vercel/next.js",
+    "category": "Web framework",
+    "theme": "blue",
+    "date": "2026-12-20T07:05:45+00:00",
+    "count": 12
+  },
+  {
+    "id": "vscode",
+    "slug": "microsoft/vscode",
+    "category": "Developer tools",
+    "theme": "teal",
+    "date": "2026-12-20T07:05:45+00:00",
+    "count": 12
+  }
+]

@@ -19,12 +19,8 @@ import httpx
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 
-try:                                    # started from the repo root: uvicorn Backend.app:app
-    from Backend import helpers as h
-    from Backend.fetcher import GitHubError, InvalidRepoURL, MissingTokenError, fetch_merged_prs
-except ImportError:                     # started from inside Backend/: uvicorn app:app
-    import helpers as h
-    from fetcher import GitHubError, InvalidRepoURL, MissingTokenError, fetch_merged_prs
+from Backend import helpers as h
+from Backend.fetcher import *
 
 DEFAULT_DAYS = 30
 MAX_DAYS = 90     # upper limit so one request can't burn the whole GitHub rate limit

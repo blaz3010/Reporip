@@ -11,8 +11,8 @@ import {
 export const CATEGORY = {
   points: {
     icon: Trophy, title: "Overall points", lowerBetter: false,
-    what: "The big scoreboard. Rewards shipping and helping others ship.",
-    how: "+5 per merged PR, +3 per review you give, +2 if your PR is small (200 lines or fewer), +1 if your review lands within 4 hours.",
+    what: "The big scoreboard. Good code practices earn points, bad ones cost points.",
+    how: "Every point comes from a named rule (see Score breakdown). Rewards: merged PR, small PR, tests included, green CI, clean review, PR description, linked issue, clear title, reviews given. Penalties: no review, failing CI, merged over objections, oversized PR, missing tests, empty description, vague title, junk commits, rubber-stamp approvals.",
   },
   ship_it: {
     icon: Rocket, title: "Ship It",

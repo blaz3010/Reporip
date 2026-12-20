@@ -29,10 +29,13 @@ query($q: String!, $cursor: String) {
       ... on PullRequest {
         number
         title
+        body
         createdAt
         mergedAt
         author { __typename login }
-        commits { totalCount }
+        closingIssuesReferences(first: 1) { totalCount }
+        commits(first: 30) { totalCount nodes { commit { messageHeadline } } }
+        lastCommit: commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
         files(first: 100) {
           pageInfo { hasNextPage }
           nodes { path additions deletions }
