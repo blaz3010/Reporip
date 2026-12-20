@@ -94,11 +94,11 @@ def date_windows(days, today=None):
     return windows
 
 
-async def _post(client, headers, variables):
+async def _post(client, headers, variables, query=QUERY):
     """One GraphQL request with errors turned into GitHubError."""
     try:
         response = await client.post(GRAPHQL_URL, headers=headers,
-                                     json={"query": QUERY, "variables": variables})
+                                     json={"query": query, "variables": variables})
         response.raise_for_status()
     except httpx.HTTPStatusError as exc:
         code = exc.response.status_code
@@ -157,3 +157,42 @@ async def fetch_merged_prs(repo_url, days, client):
 
     unique = {pr["number"]: pr for batch in batches for pr in batch}
     return sorted(unique.values(), key=lambda pr: pr["number"])
+
+
+ACTIVITY_QUERY = """
+query($q: String!) {
+  search(query: $q, type: ISSUE, first: 15) {
+    nodes {
+      ... on PullRequest {
+        number title url createdAt mergedAt
+        author { login }
+        reviews(last: 5) { nodes { submittedAt state author { login } } }
+      }
+    }
+  }
+}
+"""
+
+
+async def fetch_activity(repo_url, client):
+    """Recent events from the 15 most recently updated PRs."""
+    repo = parse_repo_url(repo_url)
+    token = os.environ.get("GITHUB_TOKEN")
+    if not token:
+        raise MissingTokenError("GITHUB_TOKEN is not set on the server.")
+    result = await _post(client, {"Authorization": f"Bearer {token}"},
+                         {"q": f"repo:{repo} is:pr sort:updated-desc"}, ACTIVITY_QUERY)
+    events = []
+    for pr in result["nodes"]:
+        if not pr or "number" not in pr:
+            continue
+        common = {"number": pr["number"], "title": pr["title"], "url": pr["url"]}
+        author = (pr.get("author") or {}).get("login") or "unknown"
+        events.append({**common, "kind": "opened", "at": pr["createdAt"], "actor": author})
+        if pr.get("mergedAt"):
+            events.append({**common, "kind": "merged", "at": pr["mergedAt"], "actor": author})
+        for review in (pr.get("reviews") or {}).get("nodes", []):
+            if review and review.get("submittedAt"):
+                events.append({**common, "kind": "reviewed", "at": review["submittedAt"],
+                               "actor": (review.get("author") or {}).get("login") or "unknown"})
+    return sorted(events, key=lambda e: e["at"], reverse=True)[:30]

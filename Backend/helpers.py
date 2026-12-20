@@ -456,6 +456,27 @@ async def fun_facts(prs):
 
 
 # ======================= STEP 3: combine everything =======================
+def workspace_analytics(prs):
+    """Compact timeline and collaboration data for the interactive workspace."""
+    edges = Counter()
+    timeline = []
+    for p in _human_authored(prs):
+        for reviewer in p["human_reviewers"]:
+            edges[(reviewer, p["author"])] += 1
+        timeline.append({
+            "number": p["number"], "title": p["title"], "author": p["author"],
+            "created": p["created"].isoformat(), "merged": p["merged"].isoformat(),
+            "first_review_hours": p["hrs_to_first_review"],
+            "first_approval_hours": min(p["approval_hours"].values(), default=None),
+            "merge_hours": round(p["hrs_to_merge"], 2), "lines": p["real_lines"],
+            "reviewers": p["human_reviewers"],
+        })
+    timeline.sort(key=lambda p: p["merged"], reverse=True)
+    return {"timeline": timeline[:100], "timeline_total": len(timeline),
+            "collaboration": [{"reviewer": a, "author": b, "count": n}
+                              for (a, b), n in sorted(edges.items(), key=lambda x: (-x[1], x[0]))]}
+
+
 async def combine_results(repo_url, days, prs, results):
     """Merge the output of every helper into one response for the dashboard."""
     boards = {k: v for k, v in results.items() if "ranking" in v}
@@ -479,6 +500,7 @@ async def combine_results(repo_url, days, prs, results):
         "podium": boards.get("points", {}).get("ranking", [])[:3],
         "awards": awards,
         "scoring_rules": scoring.catalog(),
+        "workspace": workspace_analytics(prs),
         "leaderboards": boards,
         **others,
     }

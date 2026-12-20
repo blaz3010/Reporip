@@ -47,9 +47,20 @@ app.add_middleware(CORSMiddleware, allow_origins=_origins, allow_methods=["GET"]
 async def run(repo_url, days, client):
     """Fetch -> clean -> every helper (concurrently) -> combine_results -> return the result."""
     raw_prs = await fetch_merged_prs(repo_url, days, client)     # GitHub calls
+    return await analyze(repo_url, days, raw_prs)
+
+
+async def analyze(repo_url, days, raw_prs):
+    """Analyze fetched PRs or a curated snapshot with the same rules."""
     prs = await h.normalize_prs(raw_prs)                         # clean once, share with all helpers
 
-    tasks = {                                                    # each helper returns its own result
+    tasks = analysis_tasks(prs)
+    done = await asyncio.gather(*tasks.values())
+    return await h.combine_results(repo_url, days, prs, dict(zip(tasks, done)))
+
+
+def analysis_tasks(prs):
+    return {                                                    # each helper returns its own result
         "points":              h.points_leaderboard(prs),
         "ship_it":             h.ship_it(prs),
         "review_ranger":       h.review_ranger(prs),
@@ -74,14 +85,23 @@ async def run(repo_url, days, client):
         "record_book":         h.record_book(prs),
         "fun_facts":           h.fun_facts(prs),
     }
-    done = await asyncio.gather(*tasks.values())
-    results = dict(zip(tasks.keys(), done))
-    return await h.combine_results(repo_url, days, prs, results)
 
 
 @app.get("/health")
 async def health():
     return {"ok": True, "token_configured": bool(os.environ.get("GITHUB_TOKEN"))}
+
+
+@app.get("/activity")
+async def activity(request: Request, url: str = Query(...)):
+    try:
+        return {"events": await fetch_activity(url, request.app.state.client)}
+    except InvalidRepoURL as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except MissingTokenError as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+    except GitHubError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc))
 
 
 @app.get("/leaderboard")
